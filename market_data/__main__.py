@@ -5,7 +5,7 @@ from uuid import uuid4
 import httpx
 from .coinbase import BASE_URL, GRANULARITIES, Coinbase
 from .pipeline import Stats, ingest, select_products
-from . import storage
+from . import storage, osint
 
 log = logging.getLogger(__name__)
 
@@ -22,6 +22,9 @@ def parse_args(argv=None):
   p = argparse.ArgumentParser(description=__doc__)
   p.add_argument("--db", default=os.getenv("DB_PATH", "market_data.duckdb"))
   p.add_argument("--log-file", default=os.getenv("PROD_EXTRACT_PATH"))
+  p.add_argument("--source", nargs="+", choices=("all", "coinbase", *osint.SOURCES), default=["coinbase"],
+         help="Sources to ingest; default coinbase for backward compatibility")
+  p.add_argument("--osint-overlap-days", type=int, default=90, help="Re-fetch this many days for OSINT revisions")
   p.add_argument("--granularity", type=int, default=86400, choices=GRANULARITIES)
   p.add_argument("--quote", type=str.upper, help="Filter quote currency (USD, EUR, etc.)")
   p.add_argument("--products", nargs="+", type=str.upper, help="Explicit product IDs")
@@ -40,6 +43,15 @@ def parse_args(argv=None):
     p.error("Require 0 < rps <= 10, positive concurrency/batch/lookback, nonnegative overlap")
   if a.end is not None and a.start is None:
     p.error("--end requires --start")
+  if a.osint_overlap_days < 0: p.error("--osint-overlap-days must be nonnegative")
+  if "all" in a.source and len(a.source) != 1: p.error("--source all cannot be combined with other sources")
+  if len(set(a.source)) != len(a.source): p.error("Duplicate sources")
+  if a.source == ["all"]: a.source = ["coinbase", *osint.SOURCES]
+  if any(s != "coinbase" for s in a.source) and any(t is not None and t % 86400 for t in (a.start, a.end)):
+    p.error("OSINT sources require UTC midnight boundaries (YYYY-MM-DD)")
+  if a.start is not None and a.end is not None and a.start >= a.end: p.error("Empty backfill window")
+  if "coinbase" not in a.source and (a.quote or a.products or a.online_only):
+    p.error("Coinbase product filters require the coinbase source")
   return a
 
 async def extract(api, db, args, stats, start, end):
@@ -52,7 +64,7 @@ async def extract(api, db, args, stats, start, end):
   await ingest(api, db, ids, args.granularity, end, stats, explicit_start=start,
                lookback_days=args.lookback_days, overlap=args.overlap, batch_size=args.batch_size)
 
-async def run(args):
+async def run_coinbase(db, args):
   g, n = args.granularity, args.concurrency
   now = int(datetime.now(timezone.utc).timestamp())
   end = min(now, args.end if args.end is not None else now)//g*g
@@ -65,15 +77,32 @@ async def run(args):
   async with httpx.AsyncClient(base_url=BASE_URL, limits=limits, timeout=httpx.Timeout(20, connect=10),
                                headers={'User-Agent': 'market-data-research/2.0'}) as http:
     api = Coinbase(http, args.rps, n)
-    with storage.connect(args.db) as db:
-      storage.start_run(db, uid, mode, g)
-      try:
-        await extract(api, db, args, stats, start, end)
-        status = 'partial' if stats.failed else 'completed'
-      finally:
-        storage.finish_run(db, uid, status, stats, api)
-        log.info('%s %s %s requests=%d retries=%d', uid, status, stats, api.requests, api.retries)
+    storage.start_run(db, uid, mode, g)
+    try:
+      await extract(api, db, args, stats, start, end)
+      status = 'partial' if stats.failed else 'completed'
+    finally:
+      storage.finish_run(db, uid, status, stats, api)
+      log.info('coinbase %s %s %s requests=%d retries=%d', uid, status, stats, api.requests, api.retries)
   return int(bool(stats.failed))
+
+async def run(args):
+  # httpx INFO/debug request URLs can contain API credentials.
+  logging.getLogger('httpx').setLevel(logging.WARNING)
+  logging.getLogger('httpcore').setLevel(logging.WARNING)
+  failed = 0
+  if args.db != ":memory:": Path(args.db).parent.mkdir(parents=True, exist_ok=True)
+  # One DuckDB connection and sequential sources: only one writer.
+  with storage.connect(args.db) as db:
+    for source in args.source:
+      try:
+        failed += await (run_coinbase(db, args) if source == "coinbase" else osint.run(db, source, args))
+      except Exception as exc:
+        if source == "coinbase": log.exception("Coinbase extraction failed")
+        else: log.error("%s failed: %s", source, type(exc).__name__)
+        failed += 1
+  return int(bool(failed))
+
 
 def main():
   args = parse_args()
@@ -82,12 +111,9 @@ def main():
     Path(args.log_file).parent.mkdir(parents=True, exist_ok=True)
     handlers.append(logging.FileHandler(args.log_file, encoding='utf-8'))
   logging.basicConfig(level=logging.INFO, format='%(asctime)s [%(levelname)s] %(message)s', handlers=handlers)
-  logging.getLogger('httpx').setLevel(logging.WARNING)
   try: return asyncio.run(run(args))
   except Exception:
     log.exception('Extraction failed')
     return 1
 
 if __name__ == '__main__': sys.exit(main())
-:
-    sys.exit(main())
