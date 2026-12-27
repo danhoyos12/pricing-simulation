@@ -24,7 +24,7 @@ def parse_args(argv=None):
   p.add_argument("--log-file", default=os.getenv("PROD_EXTRACT_PATH"))
   p.add_argument("--source", nargs="+", choices=("all", "coinbase", *osint.SOURCES), default=["coinbase"],
          help="Sources to ingest; default coinbase for backward compatibility")
-  p.add_argument("--osint-overlap-days", type=int, default=90, help="Re-fetch this many days for OSINT revisions")
+  p.add_argument("--osint-overlap-days", type=int, default=None, help="Re-fetch this many days for OSINT revisions")
   p.add_argument("--granularity", type=int, default=86400, choices=GRANULARITIES)
   p.add_argument("--quote", type=str.upper, help="Filter quote currency (USD, EUR, etc.)")
   p.add_argument("--products", nargs="+", type=str.upper, help="Explicit product IDs")
@@ -43,7 +43,7 @@ def parse_args(argv=None):
     p.error("Require 0 < rps <= 10, positive concurrency/batch/lookback, nonnegative overlap")
   if a.end is not None and a.start is None:
     p.error("--end requires --start")
-  if a.osint_overlap_days < 0: p.error("--osint-overlap-days must be nonnegative")
+  if a.osint_overlap_days is not None and a.osint_overlap_days < 0: p.error("--osint-overlap-days must be nonnegative")
   if "all" in a.source and len(a.source) != 1: p.error("--source all cannot be combined with other sources")
   if len(set(a.source)) != len(a.source): p.error("Duplicate sources")
   if a.source == ["all"]: a.source = ["coinbase", *osint.SOURCES]
