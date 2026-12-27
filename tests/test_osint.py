@@ -65,6 +65,29 @@ class AdapterTests(unittest.IsolatedAsyncioTestCase):
     self.assertEqual(calls, 2)
     self.assertNotIn('secret', ' '.join(logs.output))
 
+  async def test_source_user_agents(self):
+    seen = set()
+    def respond(req):
+      host = req.url.host
+      seen.add(host)
+      if host == 'api.eia.gov':
+        if req.headers['user-agent'] != f'python-httpx/{httpx.__version__}':
+          return httpx.Response(403, text='Access Denied')
+        return httpx.Response(200, json=dict(response=dict(total='0', data=[])))
+      self.assertEqual(req.headers['user-agent'], 'market-data-research/2.0')
+      if host == 'api.stlouisfed.org':
+        return httpx.Response(200, json=dict(count=0, observations=[]))
+      return httpx.Response(200, json=dict(count=0))
+
+    client = httpx.AsyncClient
+    def mock(**kwargs): return client(**kwargs, transport=httpx.MockTransport(respond), trust_env=False)
+    args = parse_args(['--source', 'fred', 'eia', 'portwatch', '--start', str(START), '--end', str(END)])
+    with patch('httpx.AsyncClient', mock), patch.dict(os.environ, FRED_API_KEY='mock', EIA_API_KEY='mock'), \
+         patch.object(storage, 'init_observations'), patch.object(storage, 'start_osint_run'), \
+         patch.object(storage, 'finish_osint_run'), patch.object(storage, 'commit_observations', return_value=0):
+      for name in args.source: self.assertEqual(await osint.run(None, name, args), 0)
+    self.assertEqual(seen, {'api.eia.gov', 'api.stlouisfed.org', 'services9.arcgis.com'})
+
 class SourceSelectionTests(unittest.TestCase):
   def test_source_selection(self):
     self.assertEqual(parse_args([]).source, ['coinbase'])

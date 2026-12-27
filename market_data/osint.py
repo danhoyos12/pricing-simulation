@@ -77,8 +77,9 @@ async def run(db, name, args):
   if start is not None and start >= end: raise SourceError('Empty OSINT backfill window')
   storage.init_observations(db, source.table, source.cols, source.keys)
   failed = 0
-  async with httpx.AsyncClient(timeout=httpx.Timeout(60, connect=10),
-                               headers={'User-Agent': 'market-data-research/2.0'}) as http:
+  # EIA rejects our custom User-Agent; retain HTTPX's standard client identity.
+  headers = {} if name == 'eia' else {'User-Agent': 'market-data-research/2.0'}
+  async with httpx.AsyncClient(timeout=httpx.Timeout(60, connect=10), headers=headers) as http:
     for dataset in source.datasets:
       failed += await ingest(db, http, name, source, dataset, key, start, end, args.osint_overlap_days)
   return int(bool(failed))
