@@ -1,1 +1,5 @@
-Lightweight market and economic intelligence ingestion into one DuckDB file. Python 3.11+; existing dependencies only (DuckDB, httpx, pandas).
+# Pricing simulation data
+
+Python 3.11+ and a single DuckDB file. Install with
+`python -m pip install -r requirements.txt`. Run offline tests with
+`python -m unittest discover`. Use one writer per file.

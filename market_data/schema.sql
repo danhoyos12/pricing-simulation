@@ -61,3 +61,21 @@ CREATE TABLE IF NOT EXISTS osint_runs (
     fetched_rows BIGINT,
     new_versions BIGINT
 );
+
+CREATE TABLE IF NOT EXISTS osint_coverage (
+    source VARCHAR,
+    dataset VARCHAR,
+    first_date DATE,
+    last_date DATE,
+    PRIMARY KEY (source, dataset)
+);
+
+CREATE OR REPLACE VIEW osint_health AS
+WITH runs AS (
+    SELECT source, dataset, arg_max(status, started_at) AS latest_status,
+           max(finished_at) FILTER (WHERE status = 'completed') AS last_success
+    FROM osint_runs GROUP BY source, dataset
+)
+SELECT runs.*, first_date, last_date, current_date - last_date AS age_days, next_start
+FROM runs LEFT JOIN osint_coverage USING (source, dataset)
+LEFT JOIN osint_state USING (source, dataset);

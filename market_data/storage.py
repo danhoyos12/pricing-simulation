@@ -69,13 +69,37 @@ def init_observations(db, table, cols, keys):
   db.execute(f'''CREATE OR REPLACE VIEW {table} AS SELECT * FROM {table}_history
     QUALIFY row_number() OVER (PARTITION BY {key_sql} ORDER BY observed_at DESC) = 1''')
 
+  # Populate coverage on upgrade from the original three OSINT adapters.
+  if schema in ('fred', 'eia', 'portwatch'):
+    dataset = "'chokepoints'" if schema == 'portwatch' else 'series_id'
+    db.execute(f'''INSERT INTO osint_coverage
+      SELECT ?, {dataset}, min(observation_date), max(observation_date)
+      FROM {table}_history GROUP BY 2 ON CONFLICT DO NOTHING''', [schema])
+
+  # Resolve revisions only after filtering by knowledge time. ALFRED supplies
+  # calendar dates, so allow a full US Central day for public dissemination.
+  if table == 'alfred.observation':
+    db.execute(f'''CREATE OR REPLACE MACRO {table}_as_of(cutoff) AS TABLE
+      SELECT series_id, observation_date, realtime_start, value, NULL::TIMESTAMPTZ AS published_at,
+             timezone('America/Chicago', (realtime_start + 1)::TIMESTAMP) AS available_at
+      FROM {table}
+      WHERE realtime_start < timezone('America/Chicago', cutoff::TIMESTAMPTZ)::DATE
+        AND realtime_end >= timezone('America/Chicago', cutoff::TIMESTAMPTZ)::DATE - 1
+      QUALIFY row_number() OVER (PARTITION BY series_id, observation_date
+                                 ORDER BY realtime_start DESC) = 1''')
+  else:
+    db.execute(f'''CREATE OR REPLACE MACRO {table}_as_of(cutoff) AS TABLE
+      SELECT *, NULL::TIMESTAMPTZ AS published_at, observed_at AS available_at FROM {table}_history
+      WHERE observed_at <= cutoff::TIMESTAMPTZ
+      QUALIFY row_number() OVER (PARTITION BY {key_sql} ORDER BY observed_at DESC) = 1''')
+
 
 def osint_watermark(db, source, dataset):
   row = db.execute('SELECT next_start FROM osint_state WHERE source=? AND dataset=?', [source, dataset]).fetchone()
   return row[0] if row else None
 
 
-def commit_observations(db, table, cols, keys, rows, progress=None):
+def commit_observations(db, table, cols, keys, rows, progress=None, *, coverage=None):
   # The entire normalized window must be valid before advancing its watermark.
   pos = [list(cols).index(k) for k in keys]
   unique = {tuple(r[i] for i in pos) for r in rows}
@@ -94,6 +118,13 @@ def commit_observations(db, table, cols, keys, rows, progress=None):
       changed = db.execute(f'''INSERT INTO {table}_history
         SELECT s.* FROM _osint_stage s LEFT JOIN {table} t USING ({key_sql})
         WHERE t.observed_at IS NULL OR {diff}''').fetchone()[0]
+      if coverage:
+        day = list(cols)[1]
+        db.execute(f'''INSERT INTO osint_coverage
+          SELECT ?, ?, min({day}), max({day}) FROM _osint_stage
+          ON CONFLICT (source, dataset) DO UPDATE SET
+            first_date=least(osint_coverage.first_date, excluded.first_date),
+            last_date=greatest(osint_coverage.last_date, excluded.last_date)''', coverage)
       db.execute('DROP TABLE _osint_stage')
     if progress:
       db.execute('''INSERT INTO osint_state VALUES (?, ?, ?, now())

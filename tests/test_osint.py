@@ -91,7 +91,7 @@ class AdapterTests(unittest.IsolatedAsyncioTestCase):
 class SourceSelectionTests(unittest.TestCase):
   def test_source_selection(self):
     self.assertEqual(parse_args([]).source, ['coinbase'])
-    self.assertEqual(parse_args(['--source', 'all']).source, ['coinbase', 'fred', 'eia', 'portwatch'])
+    self.assertEqual(parse_args(['--source', 'all']).source, ['coinbase', *osint.SOURCES])
     self.assertEqual(parse_args(['--source', 'fred', 'eia']).source, ['fred', 'eia'])
     with self.assertRaises(SystemExit): parse_args(['--source', 'fred', '--start', '2020-01-01T01:00:00'])
 
@@ -144,6 +144,7 @@ class OSINTStorageTests(unittest.IsolatedAsyncioTestCase):
       self.assertEqual(storage.osint_watermark(db, 'fred', 'DFF'), END)
 
   async def test_all_sources_replay_in_one_file(self):
+    from tests.test_expansion import workbook
     value = 2
     def respond(req):
       p = req.url.params
@@ -153,7 +154,22 @@ class OSINTStorageTests(unittest.IsolatedAsyncioTestCase):
         stamp = int(datetime(2020, 1, 1, tzinfo=UTC).timestamp())
         return httpx.Response(200, json=[[stamp,1,4,2,3,5]])
       if req.url.host == 'api.stlouisfed.org':
-        return httpx.Response(200, json=dict(count=1, observations=[dict(date=str(START), value=str(value))]))
+        item = dict(date=str(START), value=str(value), realtime_start=str(START), realtime_end='9999-12-31')
+        return httpx.Response(200, json=dict(count=1, observations=[item]))
+      if req.url.host == 'community-api.coinmetrics.io':
+        item = dict(asset=p['assets'], time=str(START), AdrActCnt='1', TxCnt='2', CapMrktCurUSD='3')
+        return httpx.Response(200, json=dict(data=[item]))
+      if req.url.host.endswith('.llama.fi'):
+        stamp = 1577836800
+        if 'dexs' in req.url.path:
+          return httpx.Response(200, json={'totalDataChart': [[stamp, value]]})
+        return httpx.Response(200, json=[dict(date=stamp, tvl=value, totalCirculatingUSD={'peggedUSD': value})])
+      if req.url.host == 'publicreporting.cftc.gov':
+        return httpx.Response(200, json=[])
+      if req.url.host == 'www.worldbank.org':
+        return httpx.Response(200, text='https://thedocs.worldbank.org/en/doc/abc/related/CMO-Historical-Data-Monthly.xlsx')
+      if req.url.host == 'thedocs.worldbank.org':
+        return httpx.Response(200, content=workbook())
       if req.url.host == 'api.eia.gov':
         return httpx.Response(200, json=dict(response=dict(total='1', data=[dict(period=str(START), value='3')])))
       if p.get('returnCountOnly'): return httpx.Response(200, json=dict(count=1))
@@ -174,7 +190,7 @@ class OSINTStorageTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(db.execute('SELECT count(*) FROM eia.observation_history').fetchone(), (len(eia.SERIES),))
         self.assertEqual(db.execute('SELECT count(*) FROM portwatch.chokepoint_daily_history').fetchone(), (1,))
         self.assertEqual(db.execute('SELECT count(*) FROM osint_state').fetchone(), (0,))
-        self.assertEqual(db.execute("SELECT count(*) FROM osint_runs WHERE status='completed'").fetchone(), (3*(len(fred.SERIES)+len(eia.SERIES)+1),))
+        self.assertEqual(db.execute("SELECT count(*) FROM osint_runs WHERE status='completed'").fetchone(), (3*sum(len(src.datasets) for src in osint.SOURCES.values()),))
 
   async def test_source_failure_does_not_stop_other_sources(self):
     def respond(req):
