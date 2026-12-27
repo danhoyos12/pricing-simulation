@@ -8,7 +8,7 @@ SERIES_COLUMNS = dict(series_id='VARCHAR', observation_date='DATE', name='VARCHA
 
 class SourceError(RuntimeError): pass
 
-async def get_json(http, url, params, attempts=4):
+async def get_response(http, url, params, attempts=4):
   # FRED/EIA keys appear in URLs. Never log response bodies, URLs, or raw exceptions.
   for i in range(attempts):
     delay = 2**i
@@ -18,11 +18,7 @@ async def get_json(http, url, params, attempts=4):
       error = SourceError('HTTP transport failure')
     else:
       if response.is_success:
-        try: data = response.json()
-        except ValueError: raise SourceError('Invalid JSON response') from None
-        if not isinstance(data, dict) or 'error' in data or 'error_code' in data:
-          raise SourceError('Provider returned an error or invalid response')
-        return data
+        return response
       error = SourceError(f'HTTP {response.status_code}')
       if response.status_code not in RETRY: raise error
       delay = max(delay, retry_after(response.headers.get('Retry-After', '')))
@@ -44,3 +40,12 @@ def check_page(total, expected, size, offset):
   if offset+size > total or (not size and offset < total):
     raise SourceError('Incomplete or invalid pagination')
   return total
+
+
+async def get_json(http, url, params, attempts=4, *, kind=dict):
+  response = await get_response(http, url, params, attempts)
+  try: data = response.json()
+  except ValueError: raise SourceError('Invalid JSON response') from None
+  if not isinstance(data, kind) or (kind is dict and ('error' in data or 'error_code' in data)):
+    raise SourceError('Provider returned an error or invalid response')
+  return data

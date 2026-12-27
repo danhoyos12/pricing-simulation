@@ -5,7 +5,7 @@ from datetime import UTC, date, datetime, timedelta
 from typing import Callable
 from uuid import uuid4
 import httpx
-from . import storage, fred, eia, portwatch
+from . import storage, fred, eia, portwatch, alfred, coinmetrics, defillama, cftc, pink_sheet
 from .provider import SERIES_COLUMNS, SourceError
 
 FIRST_DATE = date(2019, 1, 1)
@@ -19,6 +19,12 @@ class Source:
   fetch: Callable
   key_env: str | None = None
   window_days: int = 3660
+  first_date: date | None = None
+  refresh_history: bool = False
+
+  def start_date(self, dataset):
+    setting = f'MARKET_START_{self.table.split(".")[0]}_{dataset}'.upper().replace('.', '_')
+    return date.fromisoformat(os.environ[setting]) if setting in os.environ else self.first_date or FIRST_DATE
 
 # Adapters only fetch/normalize; the same pipeline handles dates, history and persistence.
 SOURCES = {
@@ -28,6 +34,18 @@ SOURCES = {
                 tuple(eia.SERIES), eia.fetch, 'EIA_API_KEY'),
   'portwatch': Source('portwatch.chokepoint_daily', portwatch.COLUMNS, ('portid', 'observation_date'),
                       ('chokepoints',), portwatch.fetch, window_days=90),
+  'alfred': Source('alfred.observation', alfred.COLUMNS, ('series_id', 'observation_date', 'realtime_start'),
+                   ('CPIAUCSL', 'UNRATE', 'M2SL'), alfred.fetch, 'FRED_API_KEY',
+                   first_date=date(1990, 1, 1), refresh_history=True),
+  'coinmetrics': Source('coinmetrics.asset_metric', coinmetrics.COLUMNS, ('asset', 'observation_date', 'metric'),
+                        ('btc', 'eth'), coinmetrics.fetch, first_date=date(2009, 1, 1)),
+  'defillama': Source('defillama.daily', defillama.COLUMNS, ('metric', 'observation_date'),
+                      tuple(defillama.URLS), defillama.fetch, window_days=100000, first_date=date(2014, 1, 1)),
+  'cftc': Source('cftc.position', cftc.COLUMNS, ('contract_code', 'report_date'),
+                 ('legacy_futures',), cftc.fetch, window_days=180, first_date=date(2006, 1, 1)),
+  'pink_sheet': Source('pink_sheet.price', pink_sheet.COLUMNS, ('commodity', 'observation_date'),
+                       ('monthly',), pink_sheet.fetch, window_days=100000,
+                       first_date=date(1960, 1, 1), refresh_history=True),
 }
 
 def day(t): return datetime.fromtimestamp(t, UTC).date()
@@ -45,12 +63,15 @@ async def ingest(db, http, name, source, dataset, key, start, end, overlap):
   try:
     if start is None:
       mark = storage.osint_watermark(db, name, dataset)
-      start = max(FIRST_DATE, mark-timedelta(days=overlap)) if mark else FIRST_DATE
+      start = source.start_date(dataset)
+      if mark and not source.refresh_history:
+        start = max(start, mark-timedelta(days=overlap))
     for lo, hi in windows(start, end, source.window_days):
       rows = await source.fetch(http, dataset, lo, hi, key)
       if any(not lo <= r[1] < hi for r in rows): raise SourceError('Observation outside requested window')
       new = storage.commit_observations(db, source.table, source.cols, source.keys, rows,
-                                        (name, dataset, hi) if mode == 'incremental' else None)
+                                        (name, dataset, hi) if mode == 'incremental' else None,
+                                        coverage=(name, dataset))
       completed += 1
       fetched += len(rows)
       changed += new
