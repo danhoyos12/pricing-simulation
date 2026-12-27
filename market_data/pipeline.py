@@ -22,9 +22,7 @@ def schedule(products, marks, g, end, days, overlap, start):
     if t is None: t = marks[pid] - overlap*g if pid in marks else (end - days*86400)//g*g
     if t < end: yield pid, max(0, t)
 
-# a field page stops that product, never advancing across the failure
-# this should provide a good retry point based on refetch logic hinging on watermark
-# research if there's a better way to handle this  while queue:
+# A failed page stops that product; it resumes from the last committed window.
 async def ingest(api, db, products, g: int, end: int, stats: Stats, *,
                  lookback_days=15, explicit_start=None, overlap=1, batch_size=40):
   if batch_size < 1: raise ValueError('batch_size must be positive')
@@ -32,6 +30,7 @@ async def ingest(api, db, products, g: int, end: int, stats: Stats, *,
   incremental = explicit_start is None
   marks = storage.watermarks(db, g) if incremental else {}
   queue = deque(schedule(products, marks, g, end, lookback_days, overlap, explicit_start))
+  while queue:
     jobs = []
     for _ in range(min(batch_size, len(queue))):
       pid, t = queue.popleft()
