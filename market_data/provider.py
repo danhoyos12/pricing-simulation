@@ -46,6 +46,6 @@ async def get_json(http, url, params, attempts=4, *, kind=dict):
   response = await get_response(http, url, params, attempts)
   try: data = response.json()
   except ValueError: raise SourceError('Invalid JSON response') from None
-  if not isinstance(data, kind) or (kind is dict and ('error' in data or 'error_code' in data)):
+  if not isinstance(data, kind) or (kind is dict and (data.get('error') not in (None, '') or 'error_code' in data)):
     raise SourceError('Provider returned an error or invalid response')
   return data

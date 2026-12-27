@@ -145,8 +145,11 @@ class OSINTStorageTests(unittest.IsolatedAsyncioTestCase):
 
   async def test_all_sources_replay_in_one_file(self):
     from tests.test_expansion import workbook
+    from tests.test_global import global_response
     value = 2
     def respond(req):
+      extra = global_response(req)
+      if extra is not None: return extra
       p = req.url.params
       if req.url.path == '/products':
         return httpx.Response(200, json=[dict(id='BTC-USD', status='online')])
@@ -176,7 +179,7 @@ class OSINTStorageTests(unittest.IsolatedAsyncioTestCase):
       return httpx.Response(200, json=dict(features=[dict(attributes=port_row())]))
     client = httpx.AsyncClient
     def mock(**kwargs): return client(**kwargs, transport=httpx.MockTransport(respond), trust_env=False)
-    with TemporaryDirectory() as tmp, patch('httpx.AsyncClient', mock), patch.dict(os.environ, FRED_API_KEY='mock', EIA_API_KEY='mock'):
+    with TemporaryDirectory() as tmp, patch('httpx.AsyncClient', mock), patch.dict(os.environ, FRED_API_KEY='mock', EIA_API_KEY='mock', FIRMS_MAP_KEY='mock'):
       path = str(Path(tmp)/'multi.duckdb')
       args = parse_args(['--db', path, '--source', 'all', '--start', str(START), '--end', str(END)])
       self.assertEqual(await run(args), 0)
@@ -190,7 +193,7 @@ class OSINTStorageTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(db.execute('SELECT count(*) FROM eia.observation_history').fetchone(), (len(eia.SERIES),))
         self.assertEqual(db.execute('SELECT count(*) FROM portwatch.chokepoint_daily_history').fetchone(), (1,))
         self.assertEqual(db.execute('SELECT count(*) FROM osint_state').fetchone(), (0,))
-        self.assertEqual(db.execute("SELECT count(*) FROM osint_runs WHERE status='completed'").fetchone(), (3*sum(len(src.datasets) for src in osint.SOURCES.values()),))
+        self.assertEqual(db.execute("SELECT count(*) FROM osint_runs WHERE status='completed'").fetchone(), (3*sum(len(src.datasets) for src in osint.SOURCES.values() if not src.snapshot),))
 
   async def test_source_failure_does_not_stop_other_sources(self):
     def respond(req):
