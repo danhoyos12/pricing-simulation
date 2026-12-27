@@ -7,19 +7,32 @@ COLUMNS = dict(series_id='VARCHAR', observation_date='DATE', realtime_start='DAT
                realtime_end='DATE', value='DOUBLE')
 
 async def fetch(http, series, start, end, key):
+  # All registered series are monthly. A 3660-day chunk can begin mid-month,
+  # and the provider may include the observation for that entire month.
+  lower = start
+  if start.day != 1:
+    lower = (start.replace(day=28) + timedelta(days=4)).replace(day=1)
+  if lower >= end: return []
   params = dict(series_id=series, api_key=key, file_type='json', output_type=1,
-                observation_start=str(start), observation_end=str(end-timedelta(days=1)),
+                observation_start=str(lower), observation_end=str(end-timedelta(days=1)),
                 realtime_start='1776-07-04', realtime_end='9999-12-31',
                 limit=10000, offset=0, sort_order='asc')
   rows, expected = [], None
   while True:
     data = await get_json(http, URL, params)
     page = data['observations']
-    expected = check_page(int(data['count']), expected, len(page), len(rows))
+    expected = check_page(int(data['count']), expected, len(page), params['offset'])
     for item in page:
+      day = date.fromisoformat(item['date'])
+      if not start <= day < end:
+        # Only tolerate boundary overlap. Unrelated dates must fail the window.
+        if day in (start.replace(day=1), end): continue
+        raise SourceError(f'ALFRED returned {day} outside [{start}, {end})')
       first = date.fromisoformat(item['realtime_start'])
       last = date.fromisoformat(item['realtime_end'])
       if first > last: raise SourceError('Invalid vintage interval')
-      rows.append((series, date.fromisoformat(item['date']), first, last, number(item['value'])))
-    if len(rows) == expected: return rows
-    params['offset'] = len(rows)
+      rows.append((series, day, first, last, number(item['value'])))
+    params['offset'] += len(page)
+    if params['offset'] == expected:
+      if expected and not rows: raise SourceError('ALFRED returned only out-of-window dates')
+      return rows

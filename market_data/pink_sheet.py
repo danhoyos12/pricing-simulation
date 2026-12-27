@@ -7,8 +7,15 @@ INDEX = 'https://www.worldbank.org/en/research/commodity-markets'
 LINK = r'https://thedocs\.worldbank\.org/en/doc/[\w-]+/related/CMO-Historical-Data-Monthly\.xlsx'
 COLUMNS = dict(commodity='VARCHAR', observation_date='DATE', unit='VARCHAR', value='DOUBLE')
 
+def workbook_loader():
+  try:
+    from openpyxl import load_workbook
+  except ModuleNotFoundError as exc:
+    raise SourceError(f'Missing {exc.name} for Pink Sheet. Run python -m pip install -r requirements.txt in the ingestion environment') from None
+  return load_workbook
+
 def parse(content, start, end):
-  from openpyxl import load_workbook
+  load_workbook = workbook_loader()
   book = load_workbook(BytesIO(content), read_only=True, data_only=True)
   try:
     rows = iter(book['Monthly Prices'].values)
@@ -31,6 +38,7 @@ def parse(content, start, end):
     book.close()
 
 async def fetch(http, dataset, start, end, key):
+  workbook_loader()  # Fail before downloading the workbook.
   index = await get_response(http, INDEX, {})
   link = re.search(LINK, index.text)
   if not link: raise SourceError('Monthly workbook link missing')

@@ -128,3 +128,30 @@ class ExpansionTests(unittest.IsolatedAsyncioTestCase):
       storage.init_observations(db, src.table, src.cols, src.keys)
       self.assertEqual(db.execute('SELECT * FROM osint_coverage').fetchall(),
                        [('fred', 'UNRATE', START, START)])
+
+  async def test_alfred_midmonth_overlap_uses_raw_page_offsets(self):
+    start = date(2000, 1, 9)
+    end = date(2000, 3, 1)
+    def respond(request):
+      params = request.url.params
+      self.assertEqual(params['observation_start'], '2000-02-01')
+      day = ['2000-01-01', '2000-02-01', '2000-03-01'][int(params['offset'])]
+      row = dict(date=day, realtime_start='2000-04-01', realtime_end='9999-12-31', value='7')
+      return httpx.Response(200, json=dict(count=3, observations=[row]))
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as http:
+      for series in osint.SOURCES['alfred'].datasets:
+        rows = await alfred.fetch(http, series, start, end, 'mock')
+        self.assertEqual([r[1] for r in rows], [date(2000, 2, 1)])
+        self.assertEqual(await alfred.fetch(http, series, start, date(2000, 2, 1), 'mock'), [])
+
+  async def test_alfred_rejects_unrelated_dates(self):
+    def respond(request):
+      return httpx.Response(200, json=dict(count=1, observations=[dict(date='1900-01-01')]))
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as http:
+      with self.assertRaisesRegex(SourceError, '1900-01-01 outside'):
+        await alfred.fetch(http, 'UNRATE', START, END, 'mock')
+
+  async def test_missing_excel_dependency_before_download(self):
+    with patch.dict('sys.modules', {'openpyxl': None}):
+      with self.assertRaisesRegex(SourceError, 'Missing openpyxl.*pip install'):
+        await pink_sheet.fetch(None, 'monthly', START, END, None)
